@@ -13,7 +13,8 @@
   · 启用后 → 把 gt/challenge 交给打码平台，拿回 validate，签到自动重试并完成；
   · 只在本地把结果交回调用方，不打印密钥、不落盘。
 
-返回格式（调用方要求）：成功 {"challenge": str, "validate": str}；失败 None。
+返回格式（调用方要求）：成功 {"challenge": str, "validate": str, "seccode"?: str}；失败 None。
+（`seccode` 仅人工接力拿到组件原始值时才带，打码平台/旧路径没有该字段。）
 """
 from __future__ import annotations
 
@@ -161,7 +162,7 @@ def _cleanup(d) -> None:
 
 
 def _solve_manual(gt: str, challenge: str, kind: str) -> dict | None:
-    """交给托盘弹窗人工过验证码；拿回 validate 后交给调用方继续签到。
+    """交给托盘弹窗人工过验证码；拿回 validate/seccode 后交给调用方继续签到。
 
     只有托盘在监听（心跳新鲜）时才会走这条路 —— 否则返回 None，
     调用方按原逻辑提示人工处理，**不会有任何等待或行为变化**。
@@ -170,7 +171,7 @@ def _solve_manual(gt: str, challenge: str, kind: str) -> dict | None:
     if d is None or not _tray_is_watching(d):
         return None
     cfg = _solver_config()
-    wait_sec = float(cfg.get("manual_wait_sec") or 120)
+    wait_sec = float(cfg.get("manual_wait_sec") or 240)
     req_id = "%d-%d" % (int(time.time()), id(gt) % 100000)
 
     def _write_request() -> bool:
@@ -208,8 +209,12 @@ def _solve_manual(gt: str, challenge: str, kind: str) -> dict | None:
             validate = str(res.get("validate") or "").strip()
             if validate:
                 _log("已拿到人工解出的 validate，继续签到")
-                return {"challenge": str(res.get("challenge") or challenge),
-                        "validate": validate}
+                out = {"challenge": str(res.get("challenge") or challenge),
+                       "validate": validate}
+                seccode = str(res.get("seccode") or "").strip()
+                if seccode:
+                    out["seccode"] = seccode
+                return out
             return None
     finally:
         _cleanup(d)

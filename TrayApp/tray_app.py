@@ -9,6 +9,7 @@ from PIL import Image
 
 import autostart
 from app_config import APP_NAME, APP_TITLE, HOME, TrayConfig, engine_config_path
+from captcha_bridge import start_for as start_captcha_bridge
 from device_identity import ensure_device
 from make_icon import ensure_icon
 from runner import run_checkin
@@ -72,6 +73,8 @@ class TrayApp:
             on_status=self._set_status,
         )
         self._tray_thread: Optional[threading.Thread] = None
+        # 验证码接力：刷新心跳 + 应答引擎的"帮我弹窗过验证码"请求（见 captcha_bridge）
+        self.captcha_bridge = None
 
     def _title(self) -> str:
         nxt = ""
@@ -186,6 +189,11 @@ class TrayApp:
         except Exception:
             pass
         try:
+            if self.captcha_bridge:
+                self.captcha_bridge.stop()
+        except Exception:
+            pass
+        try:
             self.icon.stop()
         except Exception:
             pass
@@ -243,6 +251,7 @@ class TrayApp:
 
     def run(self) -> None:
         self.scheduler.start()
+        self.captcha_bridge = start_captcha_bridge(self.cfg, on_status=self._set_status)
         self._set_status("托盘已就绪")
         self._tray_thread = threading.Thread(
             target=self.icon.run, daemon=True, name="mihoyo-tray"

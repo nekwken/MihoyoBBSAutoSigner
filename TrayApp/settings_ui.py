@@ -255,6 +255,10 @@ class SettingsWindow:
             self.root.bind("<Map>", self._on_window_mapped, add="+")
         except Exception:
             pass
+        try:
+            self.root.bind("<Unmap>", self._on_window_unmapped, add="+")
+        except Exception:
+            pass
         self._restyle_window()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         # 隐形渲染一次并抓成封面快照：静默启动后窗口从没渲染过，不预热的话
@@ -273,11 +277,18 @@ class SettingsWindow:
         if getattr(event, "widget", None) is not self.root:
             return
         self._restyle_window()
+        self._hint_parent_for_dialogs()
         # Tk 一旦重建顶层窗口（`wm resizable` 等）就会把 WS_THICKFRAME 加回来，
         # 那时用户又能拖边框缩放了；这里补一刀（已是目标样式时内部直接返回）。
         self._remove_thick_frame()
         if not self._in_show_now:
             self._mask_cover_on_restore()
+
+    def _on_window_unmapped(self, event) -> None:
+        """窗口隐藏/最小化时同步父矩形（三代验证窗据此退回屏幕居中）。"""
+        if getattr(event, "widget", None) is not self.root:
+            return
+        self._hint_parent_for_dialogs()
 
     def _restyle_window(self) -> None:
         try:
@@ -2427,6 +2438,7 @@ class SettingsWindow:
         if not cfg:
             return
         cfg.save()
+        self._hint_parent_for_dialogs()       # 三代验证窗居中于设置窗（Tk 主线程取矩形）
         self._start_waiting()
 
         def work() -> None:
@@ -2531,11 +2543,19 @@ class SettingsWindow:
         return f"{width}x{height}+{max(0, x)}+{max(0, y)}"
 
     def _hint_parent_for_dialogs(self) -> None:
-        """把设置窗口位置告知图形验证窗口，使其居中而非屏幕居中。"""
+        """把设置窗口位置告知图形验证窗口（aigis 四代、gt3 三代），使其居中而非屏幕居中。"""
+        rect = self._parent_rect()
         try:
             from aigis_solver import set_parent_rect
 
-            set_parent_rect(self._parent_rect())
+            set_parent_rect(rect)
+        except Exception:
+            pass
+        try:
+            import gt3_solver
+
+            # 三代只在设置窗确实可见时居中；隐藏/最小化时传 None 回退屏幕居中。
+            gt3_solver.set_parent_rect(rect if self._is_open_on_screen() else None)
         except Exception:
             pass
 
@@ -2931,6 +2951,7 @@ class SettingsWindow:
         self.cfg.save()
         self._snapshot_before_hide()     # 先把当前画面留成封面，再隐藏
         self.root.withdraw()
+        self._hint_parent_for_dialogs()
 
     def _quit_app(self) -> None:
         self._stop_waiting()
@@ -2955,6 +2976,7 @@ class SettingsWindow:
         if self.cfg.minimize_to_tray:
             self._snapshot_before_hide()     # 隐藏前留封面，下次打开才不会拿着旧图
             self.root.withdraw()
+            self._hint_parent_for_dialogs()
             return
         self.quit_requested = True
         if self.on_request_quit:
@@ -3007,6 +3029,7 @@ class SettingsWindow:
             # 已经开着的时候点托盘/再次启动 = 「把它叫到前面」。
             # 这条路径界面不用重画，再盖一次模糊只会让用户看到界面莫名糊一下。
             self._raise_window()
+            self._hint_parent_for_dialogs()
             return
         # 这一段自己会盖遮罩：期间（deiconify 引发的）<Map> 回调别重复盖一遍
         self._in_show_now = True
@@ -3021,6 +3044,7 @@ class SettingsWindow:
             # HTNOWHERE(0)，而回调里的 except 会把它掩盖掉；HTNOWHERE 有可能连窗口拖拽
             # 一起弄坏，风险未查清前不上线。详见该方法 docstring。
             self._raise_window()
+            self._hint_parent_for_dialogs()
             if covered:
                 self._mask_paint()          # 显示后立刻把封面画出来
                 self.root.update()          # 在遮罩底下把界面画完

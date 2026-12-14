@@ -7,7 +7,7 @@ from pathlib import Path
 
 APP_NAME = "MihoyoBBSAutoSigner"
 APP_TITLE = "米游社自动签到器"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 
 
 def _exe_or_file_dir() -> Path:

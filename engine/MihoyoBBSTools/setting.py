@@ -78,7 +78,11 @@ bbs_get_multi_token_by_login_ticket = f"{web_api}/auth/api/getMultiTokenByLoginT
 bbs_get_cookie_token_by_stoken = f"{web_api}/auth/api/getCookieAccountInfoBySToken"
 bbs_tasks_list = f"{bbs_api}/apihub/sapi/getUserMissionsState"  # 真机 2.114.0 为 sapi
 bbs_sign_url = f"{bbs_api}/apihub/app/api/signIn"  # post
-bbs_get_captcha = f"{bbs_api}/misc/api/createVerification?is_high=true"
+bbs_get_captcha = f"{bbs_api}/misc/api/createVerification?is_high=false"
+# 注意 is_high 必须是 false（2026-09-23 实测）：
+#   · is_high=true  → 极验给"九宫格"难题，且**本地解出来的 validate 会被服务端判 -1「拼图已过期」**（4 次全失败）
+#   · is_high=false → 极验给更简单的滑块，同样的本地窗口解出来的 validate **retcode=0 通过**
+#   （参考实现 mi-Tech 的 localCaptcha 也是 is_high=false；mystool#274 亦报告 is_high=true 时第三方解法 100% 失败）
 bbs_captcha_verify = f"{bbs_api}/misc/api/verifyVerification"
 
 # 通用游戏签到API和设置

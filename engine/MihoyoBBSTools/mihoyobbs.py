@@ -47,25 +47,33 @@ class Mihoyobbs:
             self.headers["x-rpc-device_fp"] = config.config["device"]["fp"]
         # 2.114.0 起米游币仅打卡发放；看帖/点赞/分享奖励已下线（见 10-miyoubbs-tasks）
         self.task_do = {"sign": False}
+        # 本次社区签到是否被验证码拦下（用于把失败传导给托盘，见 run_task）
+        self.captcha_blocked = False
         self.get_tasks_list()
 
     def get_pass_challenge(self):
-        req = http.get(url=setting.bbs_get_captcha, headers=self.headers)
+        # 这两个请求用 DS1（web 盐）—— 2026-09-23 实测通过的调用就是这么签的；
+        # 原先复用 self.headers 里初始化时算好的 DS2（空 body）未经验证，别混用。
+        header = self.headers.copy()
+        header["DS"] = tools.get_ds(web=False)
+        req = http.get(url=setting.bbs_get_captcha, headers=header)
         data = req.json()
         if data["retcode"] != 0:
             return None
         captcha_result = captcha.bbs_captcha(data["data"]["gt"], data["data"]["challenge"])
         if captcha_result is not None:
             challenge = data["data"]["challenge"]
-            if type(captcha_result) == dict:
+            seccode = None
+            if isinstance(captcha_result, dict):
                 validate = captcha_result["validate"]
                 challenge = captcha_result["challenge"]
+                seccode = str(captcha_result.get("seccode") or "").strip() or None
             else:
                 validate = captcha_result
 
-            check_req = http.post(url=setting.bbs_captcha_verify, headers=self.headers,
+            check_req = http.post(url=setting.bbs_captcha_verify, headers=header,
                                   json={"geetest_challenge": challenge,
-                                        "geetest_seccode": validate + "|jordan",
+                                        "geetest_seccode": seccode or (validate + "|jordan"),
                                         "geetest_validate": validate})
             check = check_req.json()
             if check["retcode"] == 0:
@@ -122,14 +130,15 @@ class Mihoyobbs:
                     if challenge is not None:
                         header["x-rpc-challenge"] = challenge
                     else:
-                        # captcha.bbs_captcha 恒返回 None，这里没必要继续：原来每个板块都
-                        # 重试 2 次、每次还调一遍 get_pass_challenge()（内部 2 个请求）——
-                        # 4 个板块就是 ~16 个无用请求，只会加重风控。改为只提示一次并停止
-                        # 后续板块。
+                        # bbs_captcha 现在会走打码平台，或（未配平台时）走托盘人工接力；
+                        # 走到这里说明这次没拿到 validate（未配置/托盘不在监听/用户取消或
+                        # 超时/平台失败）。换板块再调 get_pass_challenge() 也拿不到新结果，
+                        # 只会多打无用请求、加重风控，所以只提示一次并停止后续板块。
                         log.warning(
                             "社区签到触发验证码，本次社区签到未完成（游戏签到不受影响）。"
                             "请在米游社 App 里手动完成一次社区签到，或过一会儿再运行一次。")
                         captcha_blocked = True
+                        self.captcha_blocked = True
                         break
                 elif "err" not in data["message"] and data["retcode"] == 0:
                     log.info(str(forum["name"] + data["message"]))
@@ -157,6 +166,10 @@ class Mihoyobbs:
         if self.bbs_config["checkin"]:
             self.signing()
             self.get_tasks_list()
+        if self.captcha_blocked:
+            # 必须进返回文本：main.classify_result 依据它对托盘报 CAPTCHA_TRIGGERED，
+            # 否则会被「今天已经获得 …」里的「获得」误判为 SUCCESS（当天不补签、静默丢币）。
+            return_data += "\n社区签到触发验证码，本次社区签到未完成（游戏签到不受影响）"
         return_data += "\n" + f"今天已经获得 {self.today_have_get_coins} 个米游币\n" \
                               f"还能获得 {self.today_get_coins} 个米游币\n目前有 {self.have_coins} 个米游币"
         log.info(f"今天已经获得 {self.today_have_get_coins} 个米游币，"

@@ -53,26 +53,27 @@ def main() -> None:
         "device_identity.py",
         "account_store.py",
         "aigis_solver.py",
+        "captcha_bridge.py",
+        "gt3_solver.py",
         "stoken_login.py",
         "scheduler.py",
         "autostart.py",
         "dpi.py",
         "theme.py",
         "widgets.py",
-        "captcha_bridge.py",
-        "gt3_solver.py",
         "requirements.txt",
         "build.ps1",
     ]:
         src = TRAY / name
         if src.exists():
             (PUB / "TrayApp" / name).write_bytes(src.read_bytes())
-    # assets used by runtime icon
+    # assets used by runtime icon / captcha widgets（求解器从 HOME/assets 读取脚本，缺了就会联网下载）
     assets_src = TRAY / "assets"
     assets_dst = PUB / "TrayApp" / "assets"
     assets_dst.mkdir(parents=True, exist_ok=True)
-    for p in assets_src.glob("icon.*"):
-        shutil.copy2(p, assets_dst / p.name)
+    for pattern in ("icon.*", "gt4.js", "gt.0.5.2.js"):
+        for p in assets_src.glob(pattern):
+            shutil.copy2(p, assets_dst / p.name)
 
     if DIST.exists():
         shutil.rmtree(DIST)
@@ -91,6 +92,17 @@ def main() -> None:
             str(assets_dst / "icon.ico"),
             "--add-data",
             f"{assets_dst};assets",
+            # 本机 Python 环境里装着 pandas/numpy/matplotlib/PySide6，pywebview 的 hook 会顺带
+            # 把它们整个收进 exe（45MB → 116MB）。程序不用这些，显式排除以保持发布包体积。
+            "--exclude-module", "numpy",
+            "--exclude-module", "pandas",
+            "--exclude-module", "matplotlib",
+            "--exclude-module", "scipy",
+            "--exclude-module", "IPython",
+            "--exclude-module", "PySide6",
+            "--exclude-module", "PyQt5",
+            "--exclude-module", "PyQt6",
+            "--exclude-module", "shiboken6",
             "main.py",
         ],
         cwd=PUB / "TrayApp",
@@ -114,6 +126,13 @@ def main() -> None:
         PUB / "engine", STAGE / "engine",
         ignore=shutil.ignore_patterns(*_SKIP, "__pycache__", "*.pyc"),
     )
+    # 验证码组件脚本随安装目录携带（离线也能弹窗）：两个求解器都从 <HOME>/assets 读取
+    stage_assets = STAGE / "assets"
+    stage_assets.mkdir(parents=True, exist_ok=True)
+    for name in ("icon.ico", "icon.png", "gt4.js", "gt.0.5.2.js"):
+        src_asset = TRAY / "assets" / name
+        if src_asset.exists():
+            shutil.copy2(src_asset, stage_assets / name)
     # bundled python runtime（依赖内置，免装 Python）
     sys.path.insert(0, str(TRAY / "tools"))
     from bundle_runtime import bundle
