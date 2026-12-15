@@ -1,5 +1,12 @@
+import hashlib
+import json
+import random
 import re
+import string
+import time
+import uuid
 from copy import deepcopy
+from urllib.parse import quote
 
 import config
 import setting
@@ -66,33 +73,112 @@ def get_stoken(login_ticket: str, uid: str) -> str:
         raise CookieError('Cookie expires')
 
 
+_PASSPORT_EXCHANGE_URL = "https://passport-api.mihoyo.com/account/ma-cn-session/app/exchange"
+_PASSPORT_SALT = "JwYDpKvLj6MrMqqYU6jTKF17KNO2PXoS"   # app 侧 DS2 的 K2 盐
+
+
+def _passport_ds(body_obj: dict) -> str:
+    """passport 接口的 DS2：K2 盐，b= 为紧凑 JSON。"""
+    t = str(int(time.time()))
+    r = "".join(random.choices(string.ascii_letters + string.digits, k=6))
+    b = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False)
+    raw = f"salt={_PASSPORT_SALT}&t={t}&r={r}&b={b}&q="
+    return f"{t},{r},{hashlib.md5(raw.encode('utf-8')).hexdigest()}"
+
+
+def _passport_headers() -> dict:
+    dev = config.config.get("device", {})
+    return {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "okhttp/4.9.3",
+        "x-rpc-app_id": setting.mihoyobbs_verify_key,
+        "x-rpc-client_type": "2",
+        "x-rpc-device_id": dev.get("id", ""),
+        "x-rpc-device_fp": dev.get("fp", ""),
+        "x-rpc-device_name": quote("OnePlus PJX110"),
+        "x-rpc-device_model": "PJX110",
+        "x-rpc-sys_version": "16",
+        "x-rpc-game_biz": "bbs_cn",
+        "x-rpc-app_version": setting.mihoyobbs_version,
+        "x-rpc-sdk_version": "2.42.0",
+        "x-rpc-lifecycle_id": str(uuid.uuid4()),
+        "x-rpc-account_version": "2.42.0",
+        "Host": "passport-api.mihoyo.com",
+        "Cookie": f"stoken={config.config['account']['stoken']};mid={config.config['account']['mid']}",
+    }
+
+
+def refresh_web_tokens() -> dict:
+    """用 stoken 通过 passport `app/exchange` 换新的 cookie_token / ltoken。
+
+    2026-12 起旧接口 `/auth/api/getCookieAccountInfoBySToken` 返回 `-464`（已弃用），
+    不能再用它判断 stoken 是否失效。这里只做只读的换取，不修改配置；
+    任何失败都只返回空 dict / 部分结果，**绝不删除 stoken**（stoken 仍可用于 bbs-api，
+    误删会把一次可自愈的 cookie 过期变成「必须重新登录」）。
+    """
+    out = {}
+    acc = config.config.get("account", {})
+    stoken, mid = acc.get("stoken") or "", acc.get("mid") or ""
+    if not stoken or not mid or stoken == "StokenError":
+        log.warning("缺少可用的 stoken/mid，无法刷新 CookieToken")
+        return out
+    for dst, key in ((4, "cookie_token"), (2, "ltoken")):
+        body = {
+            "src_token": {"token": stoken, "token_type": 1},
+            "mid": mid,
+            "dst_token_type": dst,
+        }
+        try:
+            header = _passport_headers()
+            header["DS"] = _passport_ds(body)
+            payload = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+            resp = http.post(url=_PASSPORT_EXCHANGE_URL, headers=header, data=payload)
+            data = resp.json()
+        except Exception as e:
+            log.warning(f"刷新 {key} 异常：{type(e).__name__}: {e}")
+            continue
+        if data.get("retcode") != 0:
+            log.warning(f"刷新 {key} 失败：retcode={data.get('retcode')} message={data.get('message')!r}")
+            continue
+        tok = (data.get("data") or {}).get("token") or ""
+        if isinstance(tok, dict):
+            tok = tok.get("token") or ""
+        tok = str(tok).strip()
+        if tok:
+            out[key] = tok
+    return out
+
+
 def get_cookie_token_by_stoken():
-    if config.config["account"]["stoken"] == "" and config.config["account"]["stuid"] == "":
-        log.error("Stoken 和 Suid 为空，无法自动更新 CookieToken")
-        config.clear_cookie()
-        raise CookieError('Cookie expires')
-    header = deepcopy(headers)
-    header["cookie"] = get_stoken_cookie()
-    data = http.get(url=setting.bbs_get_cookie_token_by_stoken,
-                    headers=header).json()
-    if data.get("retcode", -1) != 0:
-        log.error("stoken 已失效，请重新抓取 cookie")
-        config.clear_stoken()
-        raise StokenError('Stoken expires')
-    return data["data"]["cookie_token"]
+    """兼容旧调用方：返回新的 cookie_token 字符串；失败返回 None（不删 stoken）。"""
+    tok = refresh_web_tokens().get("cookie_token") or ""
+    return tok or None
 
 
 def update_cookie_token() -> bool:
     log.info("CookieToken 失效，尝试刷新")
-    old_token_match = re.search(r'cookie_token=(.*?)(?:;|$)', config.config["account"]["cookie"])
-    if old_token_match:
-        new_token = get_cookie_token_by_stoken()
-        log.info("CookieToken 刷新成功")
-        config.config["account"]["cookie"] = config.config["account"]["cookie"].replace(
-            old_token_match.group(1), new_token)
-        config.save_config()
-        return True
-    return False
+    tokens = refresh_web_tokens()
+    new_token = tokens.get("cookie_token") or ""
+    if not new_token:
+        log.warning("CookieToken 刷新失败（保留现有 stoken，稍后会自动重试）")
+        return False
+    raw = config.config["account"].get("cookie") or ""
+    kv = {}
+    for part in raw.split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            kv[k.strip()] = v.strip()
+    kv["cookie_token"] = new_token
+    kv["cookie_token_v2"] = new_token
+    new_ltoken = tokens.get("ltoken") or ""
+    if new_ltoken:
+        kv["ltoken"] = new_ltoken
+        kv["ltoken_v2"] = new_ltoken
+    config.config["account"]["cookie"] = "; ".join(f"{k}={v}" for k, v in kv.items() if v)
+    config.save_config()
+    log.info("CookieToken 刷新成功" + ("（ltoken 一并刷新）" if new_ltoken else ""))
+    return True
 
 
 def require_mid() -> bool:
