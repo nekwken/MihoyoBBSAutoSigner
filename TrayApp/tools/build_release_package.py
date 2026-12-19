@@ -61,6 +61,9 @@ def main() -> None:
         "dpi.py",
         "theme.py",
         "widgets.py",
+        "README.md",
+        "DESIGN.md",
+        "OSS_PREP.md",
         "requirements.txt",
         "build.ps1",
     ]:
